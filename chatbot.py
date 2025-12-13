@@ -1,32 +1,23 @@
 import json
+import pickle
 import streamlit as st
-from langchain_chroma import Chroma
-from langchain_ollama import OllamaLLM
-from langchain_ollama import OllamaEmbeddings
-from langchain.schema import Document
+from pathlib import Path
+
+from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_ollama import OllamaLLM
+from langchain_community.retrievers import BM25Retriever
 
 # --------------------
 # Config
 # --------------------
-PERSIST_DIR = "chroma_db"
+PERSIST_DIR = "bm25"
 COLLECTION_NAME = "champions"
-EMBEDDING_MODEL = "llama3.2"
-LLM_MODEL = "llama3.2"
-
-
-# --------------------
-# Initialize embeddings, vector store, LLM
-# --------------------
-embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
-vector_store = Chroma(
-    collection_name=COLLECTION_NAME,
-    persist_directory=PERSIST_DIR,
-    embedding_function=embeddings
-)
+TOP_K = 12
+LLM_MODEL = "qwen3:8b"
+BM25_INDEX_PATH = Path(PERSIST_DIR) / f"{COLLECTION_NAME}_bm25.pkl"
 
 model = OllamaLLM(model=LLM_MODEL)
-
 
 # --------------------
 # Load static background document
@@ -36,9 +27,8 @@ with open("league_facts.json", "r", encoding="utf-8") as f:
 
 background_doc = Document(
     page_content=bg_data["page_content"],
-    metadata=bg_data["metadata"]
+    metadata=bg_data["metadata"],
 )
-
 
 # --------------------
 # Prompt template
@@ -46,39 +36,38 @@ background_doc = Document(
 template = """
 You are an assistant for answering questions on the game League of Legends. 
 Use only the following pieces of retrieved context to answer the question, and do not invent any information. 
-If the question asks about abilities (Passive, Q, W, E, R), infer them from the context below. 
-If you don't know the answer, just say that you don't know. 
+If the question asks about abilities (Passive, Q, W, E, R), infer them from the context below.  
+If you are not confident about an answer, say 'I don't know from the provided context'.
 Use three sentences maximum and keep the answer concise. 
 Question: {question} 
 Context: {context} 
 Answer:
 """
 
+@st.cache_resource
+def load_bm25() -> BM25Retriever:
+    if not BM25_INDEX_PATH.exists():
+        raise FileNotFoundError(
+            f"BM25 index not found at {BM25_INDEX_PATH}. Run scraper.py first to build it."
+        )
+    with open(BM25_INDEX_PATH, "rb") as f:
+        retriever: BM25Retriever = pickle.load(f)
+    retriever.k = TOP_K
+    return retriever
 
-# --------------------
-# Functions
-# --------------------
-def retrieve_docs(question, k=3):
-    return vector_store.similarity_search(question, k=k)
+def retrieve_docs(question: str, k: int = TOP_K) -> list[Document]:
+    retriever = load_bm25()
+    retriever.k = k
+    return retriever.invoke(question)
 
-
-def answer_question(question):
-    retrieved_docs = retrieve_docs(question)
+def answer_question(question: str) -> str:
+    retrieved_docs = retrieve_docs(question, k=TOP_K)
     all_docs = [background_doc] + retrieved_docs
-    context = "\n\n".join([doc.page_content for doc in all_docs])
-
-    # Debugging: shows chunks retrieved
-    # st.subheader("Retrieved Chunks (for debugging)")
-    # for i, doc in enumerate(all_docs):
-    #     st.markdown(f"**Chunk {i+1}:**")
-    #     # show first 1000 chars
-    #     st.text(doc.page_content[:1000] +
-    #             ("..." if len(doc.page_content) > 1000 else ""))
+    context = "\n\n".join(doc.page_content for doc in all_docs)
 
     prompt = ChatPromptTemplate.from_template(template)
     chain = prompt | model
     return chain.invoke({"question": question, "context": context})
-
 
 # --------------------
 # Streamlit UI

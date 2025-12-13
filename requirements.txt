@@ -5,3 +5,5 @@ langchain_community
 langchain_ollama
 selenium
 unstructured
+beautifulsoup4
+requests

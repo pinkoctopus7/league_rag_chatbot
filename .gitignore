@@ -1,3 +1,4 @@
 .vscode/*
 chroma_db/*
 scraped_pages/*
+bm25/*
